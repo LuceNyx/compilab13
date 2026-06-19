@@ -172,7 +172,7 @@ public:
   std::unordered_map<std::string, std::unordered_map<std::string, int>>
       offsetsStruct;
   std::unordered_map<std::string, int> tamanosStruct;
-
+  std::unordered_map<std::string, int> matrizCols;
   // Conjunto de variables globales
   std::unordered_map<std::string, bool> memoriaGlobal;
 

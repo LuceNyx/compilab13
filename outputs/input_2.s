@@ -5,45 +5,40 @@ print_fmt: .string "%ld \n"
 
 .globl main
 main:
- pushq %rbp
- movq %rsp, %rbp
- subq $16, %rsp
-  movq $16, %rcx
-  subq $32, %rsp
-  call malloc
-  addq $32, %rsp
+  pushq %rbp
+  movq %rsp, %rbp
+  subq $8, %rsp
+  movq $16, %rdi
+  call malloc@PLT
   pushq %rax
   popq %rax
   movq %rax, -8(%rbp)
- movq $2, %rax
+  movq $2, %rax
   pushq %rax
   movq -8(%rbp), %rbx
   popq %rcx
   movq %rcx, 0(%rbx)
- movq $3, %rax
+  movq $3, %rax
   pushq %rax
   movq -8(%rbp), %rbx
   popq %rcx
   movq %rcx, 8(%rbx)
   movq -8(%rbp), %rax
   movq 0(%rax), %rax
- movq %rax, %rdx
- leaq print_fmt(%rip), %rcx
- movq $0, %rax
- subq $32, %rsp
- call printf
- addq $32, %rsp
+  movq %rax, %rsi
+  leaq print_fmt(%rip), %rdi
+  movq $0, %rax
+  call printf@PLT
   movq -8(%rbp), %rax
   movq 8(%rax), %rax
- movq %rax, %rdx
- leaq print_fmt(%rip), %rcx
- movq $0, %rax
- subq $32, %rsp
- call printf
- addq $32, %rsp
- movq $0, %rax
- jmp .end_main
- movq $0, %rax
+  movq %rax, %rsi
+  leaq print_fmt(%rip), %rdi
+  movq $0, %rax
+  call printf@PLT
+  movq $0, %rax
+  jmp .end_main
 .end_main:
- leave
- ret
+  leave
+  ret
+
+.section .note.GNU-stack,"",@progbits

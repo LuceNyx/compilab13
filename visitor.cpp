@@ -300,22 +300,19 @@ int TypeCheckerVisitor::visit(FcallExp *fcall) {
 int TypeCheckerVisitor::visit(IfStm *stm) {
   stm->condition->accept(this);
 
-  int base = locales;
+  // Guardamos el conteo que llevamos acumulado en la función
+  int baseLocales = locales;
 
-  // Rama then
-  locales = 0;
+  // Analizar rama THEN
+  int localesThen = 0;
+  // Si abres un scope aquí o dejas que Body lo haga, no debes machacar la variable global 'locales' de forma destructiva si afecta al padre.
   stm->then->accept(this);
-  int maxLocales = locales;
-
-  // Rama else (opcional)
+  
+  // Analizar rama ELSE
   if (stm->els) {
-    locales = 0;
     stm->els->accept(this);
-    maxLocales = std::max(maxLocales, locales);
   }
 
-  // El frame necesita el máximo de ambas ramas
-  locales = base + maxLocales;
   return 0;
 }
 
@@ -429,6 +426,9 @@ int TypeCheckerVisitor::visit(SwitchStm *stm) {
 // -----------------------------------------------------------------------------
 // generar — punto de entrada de la generación
 // -----------------------------------------------------------------------------
+// =============================================================================
+// GenCodeVisitor — Generación de código ensamblador x86-64 (AT&T syntax)
+// =============================================================================
 
 int GenCodeVisitor::generar(Program *program) {
   tipos.TypeChecker(program);
@@ -437,39 +437,28 @@ int GenCodeVisitor::generar(Program *program) {
   return 0;
 }
 
-// -----------------------------------------------------------------------------
-// visit(Program)
-// -----------------------------------------------------------------------------
-
 int GenCodeVisitor::visit(Program *program) {
-  // Sección de datos
   out << ".data\n";
   out << "print_fmt: .string \"%ld \\n\"\n";
 
-  // Recolectar nombres de variables globales
   for (auto sd : program->sdlist)
     sd->accept(this);
 
-  // Recolectar nombres de variables globales
   for (auto dec : program->vdlist)
     dec->accept(this);
 
-  // Emitir las etiquetas .quad para las globales
   for (auto &[var, _] : memoriaGlobal)
     out << var << ": .quad 0\n";
 
-  // Sección de texto (código)
   out << "\n.text\n";
 
   for (auto fd : program->fdlist)
     fd->accept(this);
 
+  out << "\n.section .note.GNU-stack,\"\",@progbits\n";
+
   return 0;
 }
-
-// -----------------------------------------------------------------------------
-// visit(VarDec) — registra variables en memoria (global o local)
-// -----------------------------------------------------------------------------
 
 int GenCodeVisitor::visit(VarDec *stm) {
   for (auto &var : stm->vars) {
@@ -494,163 +483,94 @@ int GenCodeVisitor::visit(StructDec *stm) {
   return 0;
 }
 
-// -----------------------------------------------------------------------------
-// visit(NumberExp) — carga un inmediato en %rax
-// -----------------------------------------------------------------------------
-
 int GenCodeVisitor::visit(NumberExp *exp) {
-  out << " movq $" << exp->value << ", %rax\n";
+  out << "  movq $" << exp->value << ", %rax\n";
   return 0;
 }
 
-// -----------------------------------------------------------------------------
-// visit(ExpListSize) — evalúa la expresión para reservar el espacio apropiado y
-// dejarlo en rax
-// -----------------------------------------------------------------------------
-
 int GenCodeVisitor::visit(ExpListSize *stm) {
-  // TEST
-  // Lista de Int: malloc de 8*n bytes
   stm->size->accept(this);
-  out << " movq $8, %rcx\n";
+  out << "  movq $8, %rcx\n";
   out << "  imulq %rcx, %rax\n";
-  out << "  movq %rax, %rcx\n"
-      << "  subq $32, %rsp\n"
-      << "  call malloc\n"
-      << "  addq $32, %rsp\n";
-  // El puntero se deja en rax
+  out << "  movq %rax, %rdi\n";
+  out << "  call malloc@PLT\n";
   return 0;
 }
 
 int GenCodeVisitor::visit(ExpMatrixSize *stm) {
-  stm->rows->accept(this);
-  out << "  pushq %rax\n";
   stm->cols->accept(this);
   out << "  pushq %rax\n";
-  out << "  movq 8(%rsp), %rax\n";
-  out << "  imulq (%rsp), %rax\n";
-  out << "  addq $1, %rax\n";
-  out << "  salq $3, %rax\n";
-  out << "  movq %rax, %rcx\n";
-  out << "  subq $32, %rsp\n";
-  out << "  call malloc\n";
-  out << "  addq $32, %rsp\n";
+  stm->rows->accept(this);
   out << "  popq %rcx\n";
-  out << "  movq %rcx, 0(%rax)\n";
-  out << "  addq $8, %rsp\n";
+  out << "  imulq %rcx, %rax\n";
+  out << "  salq $3, %rax\n";
+  out << "  movq %rax, %rdi\n";
+  out << "  call malloc@PLT\n";
   return 0;
 }
-
 int GenCodeVisitor::visit(ExpMatrixVals *stm) {
-  stm->rows->accept(this);
-  out << "  pushq %rax\n";
   stm->cols->accept(this);
   out << "  pushq %rax\n";
-  out << "  movq 8(%rsp), %rax\n";
-  out << "  imulq (%rsp), %rax\n";
-  out << "  addq $1, %rax\n";
-  out << "  salq $3, %rax\n";
-  out << "  movq %rax, %rcx\n";
-  out << "  subq $32, %rsp\n";
-  out << "  call malloc\n";
-  out << "  addq $32, %rsp\n";
+  stm->rows->accept(this);
   out << "  popq %rcx\n";
-  out << "  movq %rcx, 0(%rax)\n";
-  out << "  addq $8, %rsp\n";
-  out << "  pushq %rax\n";
-
-  for (size_t i = 0; i < stm->values.size(); ++i) {
-    out << "  pushq %rax\n";
-    stm->values[i]->accept(this);
-    out << "  movq %rax, %rcx\n";
-    out << "  popq %rax\n";
-    out << "  movq %rcx, " << ((i + 1) * 8) << "(%rax)\n";
-  }
-
-  out << "  popq %rax\n";
+  
+  out << "  imulq %rcx, %rax\n";
+  out << "  salq $3, %rax\n";
+  out << "  movq %rax, %rdi\n";
+  out << "  call malloc@PLT\n";
+  
   return 0;
 }
-
-// -----------------------------------------------------------------------------
-// visit(ExpListVals) — evalúa las expresiones expresión y las almacena en los
-// espacios reservados de memoria y luego regresa el puntero
-// -----------------------------------------------------------------------------
-
 int GenCodeVisitor::visit(ExpListVals *stm) {
-  // TEST
-  // Lista de Int: malloc de 8*n bytes + almacenar cada entero
   int n = stm->values.size();
-  out << "  movq $" << (n * 8) << ", %rcx\n"
-      << "  subq $32, %rsp\n"
-      << "  call malloc\n"
-      << "  addq $32, %rsp\n"
-      << "  pushq %rax\n";
-  for (size_t i = 0; i < n; ++i) {
-    out << "  pushq %rax\n";
-    stm->values[i]->accept(this); // → %rax = valor entero
-    out << "  movq %rax, %rcx\n";
-    // Pops to have the rax pointer saved at the start
-    out << "  popq %rax\n";
-    // Uses rax to access the index values
-    out << "  movq %rcx, " << (i * 8) << "(%rax)\n";
-  }
-
-  out << "  popq %rax\n";
+  out << "  movq $" << n << ", %rax\n";
+  out << "  movq $8, %rcx\n";
+  out << "  imulq %rcx, %rax\n";
+  out << "  movq %rax, %rdi\n";
+  out << "  call malloc@PLT\n";
   return 0;
 }
 
 int GenCodeVisitor::visit(ExpStructVals *stm) {
   if (!tamanosStruct.count(stm->struct_name)) {
-    throw std::runtime_error("[CodeGen] Struct no definido: '" +
-                             stm->struct_name + "'");
+    throw std::runtime_error("[CodeGen] Struct no definido: '" + stm->struct_name + "'");
   }
 
-  out << "  movq $" << tamanosStruct[stm->struct_name] << ", %rcx\n"
-      << "  subq $32, %rsp\n"
-      << "  call malloc\n"
-      << "  addq $32, %rsp\n"
-      << "  pushq %rax\n";
+  out << "  movq $" << tamanosStruct[stm->struct_name] << ", %rdi\n";
+  out << "  call malloc@PLT\n";
+  out << "  pushq %rax\n";
 
   for (auto &fieldValue : stm->field_values) {
     if (!offsetsStruct[stm->struct_name].count(fieldValue.first)) {
-      throw std::runtime_error("[CodeGen] Campo '" + fieldValue.first +
-                               "' no existe en struct '" + stm->struct_name +
-                               "'");
+      throw std::runtime_error("[CodeGen] Campo '" + fieldValue.first + "' no existe en struct '" + stm->struct_name + "'");
     }
 
     out << "  pushq %rax\n";
     fieldValue.second->accept(this);
     out << "  movq %rax, %rcx\n";
     out << "  popq %rax\n";
-    out << "  movq %rcx, " << offsetsStruct[stm->struct_name][fieldValue.first]
-        << "(%rax)\n";
+    out << "  movq %rcx, " << offsetsStruct[stm->struct_name][fieldValue.first] << "(%rax)\n";
   }
 
   out << "  popq %rax\n";
   return 0;
 }
-// -----------------------------------------------------------------------------
-// visit(IdExp) — carga el valor de una variable en %rax
-// -----------------------------------------------------------------------------
 
 int GenCodeVisitor::visit(IdExp *exp) {
   if (memoriaGlobal.count(exp->value))
-    out << " movq " << exp->value << "(%rip), %rax\n";
+    out << "  movq " << exp->value << "(%rip), %rax\n";
   else
-    out << " movq " << memoria[exp->value] << "(%rbp), %rax\n";
+    out << "  movq " << memoria[exp->value] << "(%rbp), %rax\n";
   return 0;
 }
 
 int GenCodeVisitor::visit(FieldAccessExp *exp) {
   if (!tiposVariables.count(exp->object)) {
-    throw std::runtime_error("[CodeGen] Variable no declarada: '" +
-                             exp->object + "'");
+    throw std::runtime_error("[CodeGen] Variable no declarada: '" + exp->object + "'");
   }
   std::string structName = tiposVariables[exp->object];
-  if (!offsetsStruct.count(structName) ||
-      !offsetsStruct[structName].count(exp->field)) {
-    throw std::runtime_error("[CodeGen] Campo '" + exp->field +
-                             "' no existe en struct '" + structName + "'");
+  if (!offsetsStruct.count(structName) || !offsetsStruct[structName].count(exp->field)) {
+    throw std::runtime_error("[CodeGen] Campo '" + exp->field + "' no existe en struct '" + structName + "'");
   }
 
   if (memoriaGlobal.count(exp->object))
@@ -663,14 +583,11 @@ int GenCodeVisitor::visit(FieldAccessExp *exp) {
 
 int GenCodeVisitor::computeAddress(FieldAccessExp *exp) {
   if (!tiposVariables.count(exp->object)) {
-    throw std::runtime_error("[CodeGen] Variable no declarada: '" +
-                             exp->object + "'");
+    throw std::runtime_error("[CodeGen] Variable no declarada: '" + exp->object + "'");
   }
   std::string structName = tiposVariables[exp->object];
-  if (!offsetsStruct.count(structName) ||
-      !offsetsStruct[structName].count(exp->field)) {
-    throw std::runtime_error("[CodeGen] Campo '" + exp->field +
-                             "' no existe en struct '" + structName + "'");
+  if (!offsetsStruct.count(structName) || !offsetsStruct[structName].count(exp->field)) {
+    throw std::runtime_error("[CodeGen] Campo '" + exp->field + "' no existe en struct '" + structName + "'");
   }
 
   out << "  pushq %rax\n";
@@ -683,154 +600,194 @@ int GenCodeVisitor::computeAddress(FieldAccessExp *exp) {
   return 0;
 }
 
-// visit(UnaryExp) — operador unario NOT
 int GenCodeVisitor::visit(UnaryExp *exp) {
   exp->operand->accept(this);
   int lbl = labelcont++;
-  out << " cmpq $0, %rax\n";
-  out << " je not_true_" << lbl << "\n";
-  out << " movq $0, %rax\n";
-  out << " jmp not_end_" << lbl << "\n";
+  out << "  cmpq $0, %rax\n";
+  out << "  je not_true_" << lbl << "\n";
+  out << "  movq $0, %rax\n";
+  out << "  jmp not_end_" << lbl << "\n";
   out << "not_true_" << lbl << ":\n";
-  out << " movq $1, %rax\n";
+  out << "  movq $1, %rax\n";
   out << "not_end_" << lbl << ":\n";
   return 0;
 }
 
-// visit(IndexExp) — operador para indices de listas
 int GenCodeVisitor::visit(IndexExp *exp) {
-  // TODO
-  // 1) Evaluar el índice → %rax
   exp->index->accept(this);
-
-  // 2) Cargar la dirección base del array en %rbx
-  if (memoriaGlobal.count(exp->name)) {
-    out << "  movq " << exp->name << "(%rip), %rbx\n"; // global
-  } else {
-    int off = memoria[exp->name];
-    out << "  lea " << off << "(%rbp), %rbx\n"; // &var
-    out << "  movq (%rbx), %rbx\n";             // ptr heap
-  }
-
-  // 3) Determinar tamaño de elemento (por defecto 8 por enteros)
-  int esz = 8;
-
-  // 4) Indexación para enteros
-
-  out << "  salq $3, %rax\n";
-  out << "  addq %rax, %rbx\n";
-  out << "  movq (%rbx), %rax\n";
+  out << "  movq %rax, %rdi\n";
+  if (memoriaGlobal.count(exp->name))
+    out << "  movq " << exp->name << "(%rip), %rax\n";
+  else
+    out << "  movq " << memoria[exp->name] << "(%rbp), %rax\n";
+  out << "  movq (%rax, %rdi, 8), %rax\n";
   return 0;
 }
-
-int GenCodeVisitor::visit(MatrixAccessExp *exp) {
-  exp->rowIndex->accept(this);
-  out << "  pushq %rax\n";
-  exp->colIndex->accept(this);
-  out << "  pushq %rax\n";
-
-  if (memoriaGlobal.count(exp->name)) {
-    out << "  movq " << exp->name << "(%rip), %rbx\n";
-  } else {
-    int off = memoria[exp->name];
-    out << "  movq " << off << "(%rbp), %rbx\n";
-  }
-
-  out << "  movq 0(%rbx), %rcx\n";
-  out << "  popq %rax\n";
-  out << "  popq %rdx\n";
-  out << "  imulq %rcx, %rdx\n";
-  out << "  addq %rax, %rdx\n";
-  out << "  movq 8(%rbx, %rdx, 8), %rax\n";
-  return 0;
-}
-
-// -----------------------------------------------------------------------------
-// visit(BinaryExp) — evalúa left y right, aplica operador
-// Convención: left en %rax, right en %rcx
-// -----------------------------------------------------------------------------
 
 int GenCodeVisitor::visit(BinaryExp *exp) {
   exp->left->accept(this);
-  out << " pushq %rax\n";
+  out << "  pushq %rax\n";
   exp->right->accept(this);
-  out << " movq %rax, %rcx\n";
-  out << " popq %rax\n";
+  out << "  movq %rax, %rcx\n";
+  out << "  popq %rax\n";
 
   switch (exp->op) {
   case PLUS_OP:
-    out << " addq %rcx, %rax\n";
+    out << "  addq %rcx, %rax\n";
     break;
   case MINUS_OP:
-    out << " subq %rcx, %rax\n";
+    out << "  subq %rcx, %rax\n";
     break;
   case MUL_OP:
-    out << " imulq %rcx, %rax\n";
+    out << "  imulq %rcx, %rax\n";
     break;
   case DIV_OP:
-    // División entera con signo: idivq usa %rdx:%rax / %rcx
-    out << " cqto\n";       // sign-extend %rax → %rdx:%rax
-    out << " idivq %rcx\n"; // cociente en %rax
+    out << "  cqto\n";
+    out << "  idivq %rcx\n";
     break;
   case LE_OP:
-    out << " cmpq %rcx, %rax\n";
-    out << " movq $0, %rax\n";
-    out << " setl %al\n";
-    out << " movzbq %al, %rax\n";
+    out << "  cmpq %rcx, %rax\n";
+    out << "  movq $0, %rax\n";
+    out << "  setl %al\n";
+    out << "  movzbq %al, %rax\n";
     break;
   case GT_OP:
-    out << " cmpq %rcx, %rax\n";
-    out << " movq $0, %rax\n";
-    out << " setg %al\n";
-    out << " movzbq %al, %rax\n";
+    out << "  cmpq %rcx, %rax\n";
+    out << "  movq $0, %rax\n";
+    out << "  setg %al\n";
+    out << "  movzbq %al, %rax\n";
     break;
   case LEQ_OP:
-    out << " cmpq %rcx, %rax\n";
-    out << " movq $0, %rax\n";
-    out << " setle %al\n";
-    out << " movzbq %al, %rax\n";
+    out << "  cmpq %rcx, %rax\n";
+    out << "  movq $0, %rax\n";
+    out << "  setle %al\n";
+    out << "  movzbq %al, %rax\n";
     break;
   case GEQ_OP:
-    out << " cmpq %rcx, %rax\n";
-    out << " movq $0, %rax\n";
-    out << " setge %al\n";
-    out << " movzbq %al, %rax\n";
+    out << "  cmpq %rcx, %rax\n";
+    out << "  movq $0, %rax\n";
+    out << "  setge %al\n";
+    out << "  movzbq %al, %rax\n";
     break;
   case EQ_OP:
-    out << " cmpq %rcx, %rax\n";
-    out << " movq $0, %rax\n";
-    out << " sete %al\n";
-    out << " movzbq %al, %rax\n";
+    out << "  cmpq %rcx, %rax\n";
+    out << "  movq $0, %rax\n";
+    out << "  sete %al\n";
+    out << "  movzbq %al, %rax\n";
     break;
   case NE_OP:
-    out << " cmpq %rcx, %rax\n";
-    out << " movq $0, %rax\n";
-    out << " setne %al\n";
-    out << " movzbq %al, %rax\n";
+    out << "  cmpq %rcx, %rax\n";
+    out << "  movq $0, %rax\n";
+    out << "  setne %al\n";
+    out << "  movzbq %al, %rax\n";
     break;
   case AND_OP:
-    out << " andq %rcx, %rax\n";
+    out << "  andq %rcx, %rax\n";
     break;
   case OR_OP:
-    out << " orq %rcx, %rax\n";
+    out << "  orq %rcx, %rax\n";
     break;
   }
   return 0;
 }
-
-// -----------------------------------------------------------------------------
-// visit(AssignStm) — evalúa expresión y almacena resultado
-// -----------------------------------------------------------------------------
-
 int GenCodeVisitor::visit(AssignStm *stm) {
+  if (auto em = dynamic_cast<ExpMatrixSize *>(stm->e)) {
+    auto idT = dynamic_cast<IdExp *>(stm->target);
+    if (idT)
+      if (auto nc = dynamic_cast<NumberExp *>(em->cols))
+        matrizCols[idT->value] = nc->value;
+  }
+  if (auto em = dynamic_cast<ExpMatrixVals *>(stm->e)) {
+    auto idT = dynamic_cast<IdExp *>(stm->target);
+    if (idT)
+      if (auto nc = dynamic_cast<NumberExp *>(em->cols))
+        matrizCols[idT->value] = nc->value;
+  }
+
+  if (auto emv = dynamic_cast<ExpMatrixVals *>(stm->e)) {
+    emv->accept(this);
+    stm->target->computeAddress(this); 
+    
+    auto idTarget = dynamic_cast<IdExp *>(stm->target);
+    int ncols = idTarget && matrizCols.count(idTarget->value) ? matrizCols[idTarget->value] : 1;
+    int n = static_cast<int>(emv->values.size());
+
+    for (int k = 0; k < n; k++) {
+      int fila = k / ncols;
+      int col  = k % ncols;
+
+      emv->values[k]->accept(this);
+      out << "  pushq %rax\n";               
+      out << "  movq $" << fila << ", %rax\n";
+      out << "  pushq %rax\n";              
+      out << "  movq $" << col << ", %rax\n";
+      out << "  movq %rax, %rdi\n";       
+      out << "  popq %rax\n";              
+      out << "  movq $" << ncols << ", %rcx\n"; 
+      out << "  imulq %rcx, %rax\n";       
+      out << "  addq %rdi, %rax\n";         
+      out << "  movq %rax, %rdi\n";         
+      out << "  popq %rcx\n";              
+
+      if (idTarget) {
+        if (memoriaGlobal.count(idTarget->value))
+          out << "  movq " << idTarget->value << "(%rip), %rax\n";
+        else
+          out << "  movq " << memoria[idTarget->value] << "(%rbp), %rax\n";
+      }
+      
+      out << "  movq %rcx, (%rax, %rdi, 8)\n";
+    }
+    return 0; 
+  }
+
+  if (auto elv = dynamic_cast<ExpListVals *>(stm->e)) {
+    if (!elv->values.empty()) {
+      int n = static_cast<int>(elv->values.size());
+      out << "  movq $" << n << ", %rax\n";
+      out << "  movq $8, %rcx\n";
+      out << "  imulq %rcx, %rax\n";
+      out << "  movq %rax, %rdi\n";
+      out << "  call malloc@PLT\n";
+      stm->target->computeAddress(this);
+      
+      auto idTarget = dynamic_cast<IdExp *>(stm->target);
+      for (int i = 0; i < n; i++) {
+        elv->values[i]->accept(this);
+        out << "  pushq %rax\n";
+        out << "  movq $" << i << ", %rax\n";
+        out << "  movq %rax, %rdi\n";
+        out << "  popq %rax\n";
+        out << "  movq %rax, %rcx\n";
+        if (idTarget) {
+          if (memoriaGlobal.count(idTarget->value))
+            out << "  movq " << idTarget->value << "(%rip), %rax\n";
+          else
+            out << "  movq " << memoria[idTarget->value] << "(%rbp), %rax\n";
+        }
+        out << "  movq %rcx, (%rax, %rdi, 8)\n";
+      }
+      return 0; 
+    }
+  }
+
   stm->e->accept(this);
-  stm->target->computeAddress(this);
+  
+  if (auto idExp = dynamic_cast<IdExp *>(stm->target)) {
+    idExp->computeAddress(this);
+  } else if (auto indexExp = dynamic_cast<IndexExp *>(stm->target)) {
+    indexExp->computeAddress(this);
+  } else if (auto fieldExp = dynamic_cast<FieldAccessExp *>(stm->target)) {
+    fieldExp->computeAddress(this);
+  } else if (auto matrixExp = dynamic_cast<MatrixAccessExp *>(stm->target)) {
+    out << "  pushq %rax\n"; 
+    matrixExp->computeAddress(this);
+  } else {
+    stm->target->computeAddress(this);
+  }
+
   return 0;
 }
-
-// -----------------------------------------------------------------------------
-// computeAdress(IdExp) — Asigna el rax hacia la posicion correcta de memoria
-// -----------------------------------------------------------------------------
 
 int GenCodeVisitor::computeAddress(IdExp *id) {
   if (memoriaGlobal.count(id->value)) {
@@ -842,76 +799,69 @@ int GenCodeVisitor::computeAddress(IdExp *id) {
   return 0;
 }
 
-// -----------------------------------------------------------------------------
-// computeAdress(IndexExp) — Asigna el rax hacia la posicion correcta de memoria
-// -----------------------------------------------------------------------------
-
 int GenCodeVisitor::computeAddress(IndexExp *idx) {
-  // Not perfect as it usses a third register rdi
-  // OPTIMIZE
   out << "  pushq %rax\n";
-
   idx->index->accept(this);
-
-  out << "  movq %rax, %rdi\n"  // Saves the index in rdi
-      << "  popq %rax\n"        // pops the index to have the value to assign
-      << "  movq %rax, %rcx\n"; // Assigns the exp to rcx
+  out << "  movq %rax, %rdi\n";
+  out << "  popq %rax\n";
+  out << "  movq %rax, %rcx\n";
   if (memoriaGlobal.count(idx->name)) {
-    out << "  movq " << idx->name
-        << "(%rip), %rax\n"; // Assigns the array in memory to the index
+    out << "  movq " << idx->name << "(%rip), %rax\n";
   } else {
     int off = memoria[idx->name];
-    out << "  movq " << off
-        << "(%rbp), %rax\n"; // Assigns the array in memory to the index
+    out << "  movq " << off << "(%rbp), %rax\n";
   }
-  out << "  movq %rcx, (%rax, %rdi, 8)\n"; // asssigns the rcx wo the  array
-                                           // in the correct offset
-
+  out << "  movq %rcx, (%rax, %rdi, 8)\n";
   return 0;
 }
 
-// -----------------------------------------------------------------------------
-// visit(PrintStm) — imprime un entero con printf
-// -----------------------------------------------------------------------------
+int GenCodeVisitor::visit(MatrixAccessExp *exp) {
+  int ncols = matrizCols.count(exp->name) ? matrizCols[exp->name] : 1;
+  exp->rowIndex->accept(this);
+  out << "  pushq %rax\n";
+  exp->colIndex->accept(this);
+  out << "  movq %rax, %rdi\n";
+  out << "  popq %rax\n";
+  out << "  movq $" << ncols << ", %rcx\n";
+  out << "  imulq %rcx, %rax\n";
+  out << "  addq %rdi, %rax\n";
+  out << "  movq %rax, %rdi\n";
+  if (memoriaGlobal.count(exp->name))
+    out << "  movq " << exp->name << "(%rip), %rax\n";
+  else
+    out << "  movq " << memoria[exp->name] << "(%rbp), %rax\n";
+  out << "  movq (%rax, %rdi, 8), %rax\n";
+  return 0;
+}
 
 int GenCodeVisitor::computeAddress(MatrixAccessExp *idx) {
-  out << "  pushq %rax\n";
-
+  int ncols = matrizCols.count(idx->name) ? matrizCols[idx->name] : 1;
   idx->rowIndex->accept(this);
   out << "  pushq %rax\n";
   idx->colIndex->accept(this);
-  out << "  pushq %rax\n";
-
-  if (memoriaGlobal.count(idx->name)) {
-    out << "  movq " << idx->name << "(%rip), %rbx\n";
-  } else {
-    int off = memoria[idx->name];
-    out << "  movq " << off << "(%rbp), %rbx\n";
-  }
-
-  out << "  movq 0(%rbx), %rcx\n";
+  out << "  movq %rax, %rdi\n";
   out << "  popq %rax\n";
-  out << "  popq %rdx\n";
-  out << "  imulq %rcx, %rdx\n";
-  out << "  addq %rax, %rdx\n";
+  out << "  movq $" << ncols << ", %rcx\n";
+  out << "  imulq %rcx, %rax\n";
+  out << "  addq %rdi, %rax\n";
+  out << "  movq %rax, %rdi\n";
   out << "  popq %rcx\n";
-  out << "  movq %rcx, 8(%rbx, %rdx, 8)\n";
+  if (memoriaGlobal.count(idx->name))
+    out << "  movq " << idx->name << "(%rip), %rax\n";
+  else
+    out << "  movq " << memoria[idx->name] << "(%rbp), %rax\n";
+  out << "  movq %rcx, (%rax, %rdi, 8)\n";
   return 0;
 }
+
 int GenCodeVisitor::visit(PrintStm *stm) {
   stm->e->accept(this);
-  out << " movq %rax, %rdx\n";
-  out << " leaq print_fmt(%rip), %rcx\n";
-  out << " movq $0, %rax\n";
-  out << " subq $32, %rsp\n";
-  out << " call printf\n";
-  out << " addq $32, %rsp\n";
+  out << "  movq %rax, %rsi\n";
+  out << "  leaq print_fmt(%rip), %rdi\n";
+  out << "  movq $0, %rax\n";
+  out << "  call printf@PLT\n";
   return 0;
 }
-
-// -----------------------------------------------------------------------------
-// visit(Body) — procesa declaraciones y sentencias
-// -----------------------------------------------------------------------------
 
 int GenCodeVisitor::visit(Body *b) {
   for (auto dec : b->declarations)
@@ -921,17 +871,13 @@ int GenCodeVisitor::visit(Body *b) {
   return 0;
 }
 
-// -----------------------------------------------------------------------------
-// visit(IfStm) — emite bloque if-then-else con etiquetas únicas
-// -----------------------------------------------------------------------------
-
 int GenCodeVisitor::visit(IfStm *stm) {
   int lbl = labelcont++;
   stm->condition->accept(this);
-  out << " cmpq $0, %rax\n";
-  out << " je else_" << lbl << "\n";
+  out << "  cmpq $0, %rax\n";
+  out << "  je else_" << lbl << "\n";
   stm->then->accept(this);
-  out << " jmp endif_" << lbl << "\n";
+  out << "  jmp endif_" << lbl << "\n";
   out << "else_" << lbl << ":\n";
   if (stm->els)
     stm->els->accept(this);
@@ -939,48 +885,28 @@ int GenCodeVisitor::visit(IfStm *stm) {
   return 0;
 }
 
-// -----------------------------------------------------------------------------
-// visit(WhileStm) — emite bucle while con etiquetas únicas
-// -----------------------------------------------------------------------------
-
 int GenCodeVisitor::visit(WhileStm *stm) {
-
   int lbl = labelcont++;
-
   std::string oldBreak = currentBreakLabel;
   currentBreakLabel = "endwhile_" + std::to_string(lbl);
 
   out << "while_" << lbl << ":\n";
-
   stm->condition->accept(this);
-
-  out << " cmpq $0, %rax\n";
-  out << " je endwhile_" << lbl << "\n";
-
+  out << "  cmpq $0, %rax\n";
+  out << "  je endwhile_" << lbl << "\n";
   stm->b->accept(this);
-
-  out << " jmp while_" << lbl << "\n";
-
+  out << "  jmp while_" << lbl << "\n";
   out << "endwhile_" << lbl << ":\n";
 
   currentBreakLabel = oldBreak;
-
   return 0;
 }
-
-// -----------------------------------------------------------------------------
-// visit(ReturnStm) — salta al epílogo de la función
-// -----------------------------------------------------------------------------
 
 int GenCodeVisitor::visit(ReturnStm *stm) {
   stm->e->accept(this);
-  out << " jmp .end_" << nombreFuncion << "\n";
+  out << "  jmp .end_" << nombreFuncion << "\n";
   return 0;
 }
-
-// -----------------------------------------------------------------------------
-// visit(FunDec) — emite prólogo, cuerpo y epílogo de una función
-// -----------------------------------------------------------------------------
 
 int GenCodeVisitor::visit(FunDec *f) {
   entornoFuncion = true;
@@ -988,143 +914,106 @@ int GenCodeVisitor::visit(FunDec *f) {
   offset = -8;
   nombreFuncion = f->nombre;
 
-  const std::vector<std::string> argRegs = {"%rdi", "%rsi", "%rdx",
-                                            "%rcx", "%r8",  "%r9"};
+  const std::vector<std::string> argRegs = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
 
-  // ---- Prólogo ----
   out << "\n.globl " << f->nombre << "\n";
   out << f->nombre << ":\n";
-  out << " pushq %rbp\n";
-  out << " movq %rsp, %rbp\n";
-  int frameSize = funcontador[f->nombre] * 8;
-  if (frameSize % 16 != 0)
-    frameSize += 16 - (frameSize % 16);
-  out << " subq $" << frameSize << ", %rsp\n";
+  out << "  pushq %rbp\n";
+  out << "  movq %rsp, %rbp\n";
+  out << "  subq $" << funcontador[f->nombre] * 8 << ", %rsp\n";
 
-  // Guardar parámetros en el frame local
   int nParams = static_cast<int>(f->Pnombres.size());
   for (int i = 0; i < nParams; i++) {
     memoria[f->Pnombres[i]] = offset;
     tiposVariables[f->Pnombres[i]] = f->Ptipos[i];
-    out << " movq " << argRegs[i] << ", " << offset << "(%rbp)\n";
+    out << "  movq " << argRegs[i] << ", " << offset << "(%rbp)\n";
     offset -= 8;
   }
 
-  // Registrar variables locales declaradas (ajusta 'offset' y 'memoria')
   for (auto dec : f->cuerpo->declarations)
     dec->accept(this);
 
-  // ---- Cuerpo ----
   for (auto stm : f->cuerpo->StmList)
     stm->accept(this);
 
-  // ---- Epílogo ----
-  out << " movq $0, %rax\n";
   out << ".end_" << f->nombre << ":\n";
-  out << " leave\n";
-  out << " ret\n";
+  out << "  leave\n";
+  out << "  ret\n";
 
   entornoFuncion = false;
   return 0;
 }
 
-// -----------------------------------------------------------------------------
-// visit(FcallExp) — emite una llamada a función
-// Argumentos en registros según la ABI System V x86-64
-// -----------------------------------------------------------------------------
-
 int GenCodeVisitor::visit(FcallExp *exp) {
-  const std::vector<std::string> argRegs = {"%rdi", "%rsi", "%rdx",
-                                            "%rcx", "%r8",  "%r9"};
+  const std::vector<std::string> argRegs = {"%rdi", "%rsi", "%rdx", "%rcx", "%r8", "%r9"};
 
   int nArgs = static_cast<int>(exp->argumentos.size());
   for (int i = 0; i < nArgs; i++) {
     exp->argumentos[i]->accept(this);
-    out << " movq %rax, " << argRegs[i] << "\n";
+    out << "  movq %rax, " << argRegs[i] << "\n";
   }
-  out << " call " << exp->nombre << "\n";
+  out << "  call " << exp->nombre << "\n";
   return 0;
 }
 
 int GenCodeVisitor::visit(DoWhileStm *stm) {
-
   int lbl = labelcont++;
-
   std::string oldBreak = currentBreakLabel;
   currentBreakLabel = "endwhile_" + std::to_string(lbl);
 
   out << "dowhile_" << lbl << ":\n";
-
   stm->b->accept(this);
-
   stm->condition->accept(this);
-
-  out << " cmpq $0, %rax\n";
-  out << " jne dowhile_" << lbl << "\n";
-
+  out << "  cmpq $0, %rax\n";
+  out << "  jne dowhile_" << lbl << "\n";
   out << "endwhile_" << lbl << ":\n";
 
   currentBreakLabel = oldBreak;
-
   return 0;
 }
 
 int GenCodeVisitor::visit(BreakStm *stm) {
-
   if (currentBreakLabel.empty()) {
     std::cerr << "Error: break fuera de while, do-while o switch\n";
     exit(1);
   }
-
-  out << " jmp " << currentBreakLabel << "\n";
-
+  out << "  jmp " << currentBreakLabel << "\n";
   return 0;
 }
 
 int GenCodeVisitor::visit(SwitchStm *stm) {
-
   int lbl = labelcont++;
-
   stm->e->accept(this);
-
-  out << " movq %rax, %r10\n";
+  out << "  movq %rax, %r10\n";
 
   for (auto c : stm->cases) {
-
-    out << " movq $" << c->value << ", %rax\n";
-    out << " cmpq %rax, %r10\n";
-    out << " je case_" << lbl << "_" << c->value << "\n";
+    out << "  movq $" << c->value << ", %rax\n";
+    out << "  cmpq %rax, %r10\n";
+    out << "  je case_" << lbl << "_" << c->value << "\n";
   }
 
   if (!stm->default_body.empty())
-    out << " jmp default_" << lbl << "\n";
+    out << "  jmp default_" << lbl << "\n";
   else
-    out << " jmp endswitch_" << lbl << "\n";
+    out << "  jmp endswitch_" << lbl << "\n";
 
   std::string oldBreak = currentBreakLabel;
   currentBreakLabel = "endswitch_" + std::to_string(lbl);
 
   for (auto c : stm->cases) {
-
     out << "case_" << lbl << "_" << c->value << ":\n";
-
     for (auto s : c->body)
       s->accept(this);
-
-    out << " jmp endswitch_" << lbl << "\n";
+    out << "  jmp endswitch_" << lbl << "\n";
   }
 
   if (!stm->default_body.empty()) {
-
     out << "default_" << lbl << ":\n";
-
     for (auto s : stm->default_body)
       s->accept(this);
   }
 
   currentBreakLabel = oldBreak;
-
   out << "endswitch_" << lbl << ":\n";
-
   return 0;
 }

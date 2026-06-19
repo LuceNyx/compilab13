@@ -5,90 +5,80 @@ print_fmt: .string "%ld \n"
 
 .globl main
 main:
- pushq %rbp
- movq %rsp, %rbp
- subq $16, %rsp
- movq $1, %rax
+  pushq %rbp
+  movq %rsp, %rbp
+  subq $8, %rsp
+  movq $2, %rax
   pushq %rax
- movq $2, %rax
-  pushq %rax
-  movq 8(%rsp), %rax
-  imulq (%rsp), %rax
-  addq $1, %rax
+  movq $1, %rax
+  popq %rcx
+  imulq %rcx, %rax
   salq $3, %rax
-  movq %rax, %rcx
-  subq $32, %rsp
-  call malloc
-  addq $32, %rsp
-  popq %rcx
-  movq %rcx, 0(%rax)
-  addq $8, %rsp
+  movq %rax, %rdi
+  call malloc@PLT
   movq %rax, -8(%rbp)
- movq $2, %rax
+  movq $2, %rax
   pushq %rax
- movq $0, %rax
+  movq $0, %rax
   pushq %rax
- movq $0, %rax
-  pushq %rax
-  movq -8(%rbp), %rbx
-  movq 0(%rbx), %rcx
+  movq $0, %rax
+  movq %rax, %rdi
   popq %rax
-  popq %rdx
-  imulq %rcx, %rdx
-  addq %rax, %rdx
+  movq $2, %rcx
+  imulq %rcx, %rax
+  addq %rdi, %rax
+  movq %rax, %rdi
   popq %rcx
-  movq %rcx, 8(%rbx, %rdx, 8)
- movq $3, %rax
+  movq -8(%rbp), %rax
+  movq %rcx, (%rax, %rdi, 8)
+  movq $3, %rax
   pushq %rax
- movq $0, %rax
+  movq $0, %rax
   pushq %rax
- movq $1, %rax
-  pushq %rax
-  movq -8(%rbp), %rbx
-  movq 0(%rbx), %rcx
+  movq $1, %rax
+  movq %rax, %rdi
   popq %rax
-  popq %rdx
-  imulq %rcx, %rdx
-  addq %rax, %rdx
+  movq $2, %rcx
+  imulq %rcx, %rax
+  addq %rdi, %rax
+  movq %rax, %rdi
   popq %rcx
-  movq %rcx, 8(%rbx, %rdx, 8)
- movq $0, %rax
+  movq -8(%rbp), %rax
+  movq %rcx, (%rax, %rdi, 8)
+  movq $0, %rax
   pushq %rax
- movq $0, %rax
-  pushq %rax
-  movq -8(%rbp), %rbx
-  movq 0(%rbx), %rcx
+  movq $0, %rax
+  movq %rax, %rdi
   popq %rax
-  popq %rdx
-  imulq %rcx, %rdx
-  addq %rax, %rdx
-  movq 8(%rbx, %rdx, 8), %rax
- movq %rax, %rdx
- leaq print_fmt(%rip), %rcx
- movq $0, %rax
- subq $32, %rsp
- call printf
- addq $32, %rsp
- movq $0, %rax
+  movq $2, %rcx
+  imulq %rcx, %rax
+  addq %rdi, %rax
+  movq %rax, %rdi
+  movq -8(%rbp), %rax
+  movq (%rax, %rdi, 8), %rax
+  movq %rax, %rsi
+  leaq print_fmt(%rip), %rdi
+  movq $0, %rax
+  call printf@PLT
+  movq $0, %rax
   pushq %rax
- movq $1, %rax
-  pushq %rax
-  movq -8(%rbp), %rbx
-  movq 0(%rbx), %rcx
+  movq $1, %rax
+  movq %rax, %rdi
   popq %rax
-  popq %rdx
-  imulq %rcx, %rdx
-  addq %rax, %rdx
-  movq 8(%rbx, %rdx, 8), %rax
- movq %rax, %rdx
- leaq print_fmt(%rip), %rcx
- movq $0, %rax
- subq $32, %rsp
- call printf
- addq $32, %rsp
- movq $0, %rax
- jmp .end_main
- movq $0, %rax
+  movq $2, %rcx
+  imulq %rcx, %rax
+  addq %rdi, %rax
+  movq %rax, %rdi
+  movq -8(%rbp), %rax
+  movq (%rax, %rdi, 8), %rax
+  movq %rax, %rsi
+  leaq print_fmt(%rip), %rdi
+  movq $0, %rax
+  call printf@PLT
+  movq $0, %rax
+  jmp .end_main
 .end_main:
- leave
- ret
+  leave
+  ret
+
+.section .note.GNU-stack,"",@progbits
